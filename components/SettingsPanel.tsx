@@ -1,3 +1,6 @@
+import { useState } from "react";
+import { StickerEditor } from "./StickerEditor";
+import styles from "./StickerEditor.module.css";
 import { Check, Eye, Heart, PencilLine, Sparkles, Sticker } from "lucide-react";
 import { COLORS, COUNTS, type Size } from "@/lib/protocol";
 import type { BoothState, Session } from "@/lib/session";
@@ -6,6 +9,7 @@ import { LayoutIcon } from "./Art";
 type Props = { s: BoothState; booth: Session };
 
 export function SettingsPanel({ s, booth }: Props) {
+  const [editing, setEditing] = useState(false);
   const settings = s.settings;
   const guest = s.role === "guest";
   const locked = guest || s.shots.length > 0 || s.busy;
@@ -83,18 +87,35 @@ export function SettingsPanel({ s, booth }: Props) {
           {!guest && <PencilLine size={16} />}
         </div>
       </section>
-      <button
-        type="button"
-        className="toggleRow"
-        disabled={guest}
-        role="switch"
-        aria-checked={settings.stickers}
-        onClick={() => booth.settings({ stickers: !settings.stickers })}
-      >
-        <Sticker size={19} className="pink" />
-        Stickers
-        <span className="toggle" />
-      </button>
+      <div className={styles.row}>
+        <span>
+          <Sticker size={19} className="pink" /> Stickers
+        </span>
+        {!guest && (
+          <button
+            type="button"
+            className={styles.edit}
+            disabled={s.busy || s.next >= 0}
+            data-testid="edit-stickers"
+            aria-label="Edit stickers"
+            onClick={() => setEditing(true)}
+          >
+            <PencilLine /> Customize
+          </button>
+        )}
+        <button
+          type="button"
+          className={styles.switch}
+          disabled={guest}
+          role="switch"
+          aria-label="Stickers"
+          aria-checked={settings.stickers}
+          onClick={() => booth.settings({ stickers: !settings.stickers })}
+        >
+          <span className="toggle" />
+        </button>
+      </div>
+      {editing && !guest && <StickerEditor s={s} booth={booth} close={() => setEditing(false)} />}
       {guest && <p className="guestInfo">Your partner sets the print style.</p>}
     </aside>
   );

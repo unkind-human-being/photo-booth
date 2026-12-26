@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto";
 
+// Dev hot reloads can create multiple copies of this class in a cached store.
+// Only errors constructed here are safe to pass through to a browser.
+const BOOTH_ERROR = Symbol.for("milina.server.booth-error");
 export class BoothError extends Error {
+  readonly [BOOTH_ERROR] = true;
+  static [Symbol.hasInstance](value: unknown): value is BoothError {
+    return value instanceof Error && BOOTH_ERROR in value;
+  }
+
   constructor(
     public readonly status: number,
     message: string,

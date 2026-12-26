@@ -1,5 +1,7 @@
 import { getAspect } from "./print";
 import type { Size } from "./protocol";
+import { loadArt, paint, place, type Filter, type Overlay } from "./filters";
+import { LOOKS } from "./looks";
 
 export async function cameraStream(facing: "user" | "environment") {
   if (!navigator.mediaDevices?.getUserMedia) {
@@ -32,22 +34,38 @@ export function stopTracks(stream: MediaStream | null) {
 }
 
 // Sample this device's full frame at shutter time, never a network preview.
-export async function snapshot(video: HTMLVideoElement, mirror: boolean, size: Size, small = false) {
+export async function snapshot(
+  video: HTMLVideoElement,
+  mirror: boolean,
+  size: Size,
+  small: false | true | "socket" = false,
+  overlay?: Overlay,
+  filter?: Filter,
+) {
   const { videoWidth: w, videoHeight: h } = video;
   if (!w || !h || video.readyState < 2) throw new Error("Your camera is still warming up.");
   const ratio = getAspect(size);
   const height = Math.min(h, w / ratio);
   const width = height * ratio;
-  const scale = Math.min(1, (small ? 240 : 1080) / Math.max(height, width));
+  const scale = Math.min(1, (small === "socket" ? 320 : small ? 240 : 1080) / Math.max(height, width));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(scale * width);
   canvas.height = Math.round(scale * height);
   const c = canvas.getContext("2d", { alpha: false })!;
+  c.save();
   if (mirror) {
     c.translate(canvas.width, 0);
     c.scale(-1, 1);
   }
   c.drawImage(video, (w - width) / 2, (h - height) / 2, width, height, 0, 0, canvas.width, canvas.height);
+  c.restore();
+  // Freeze the pixels at the scheduled shutter before waiting for any artwork.
+  // Repaint the vector at the photo's resolution, using the exact on-screen fit.
+  if (overlay) paint(c, overlay);
+  else if (!small && filter && filter.id !== "none") {
+    const look = LOOKS.find((entry) => entry.id === filter.id);
+    if (look) paint(c, { look, art: await loadArt(look), fit: place(look, filter, null, ratio, mirror) });
+  }
   const encode = (quality: number) =>
     new Promise<Blob>((resolve, reject) =>
       canvas.toBlob(

@@ -1,5 +1,6 @@
 import { COLORS, COUNTS, type Settings, type Size } from "./protocol";
 import { sticker } from "./print-stickers";
+import { preset } from "./stickers";
 
 export { printBlob } from "./print-png";
 
@@ -88,36 +89,6 @@ function label(c: Ink, settings: Settings, date: string, top: number) {
   c.fillText(date, center, top + room * (caption ? 0.82 : 0.6), maxWidth);
 }
 
-function decorate(c: Ink, size: Size) {
-  switch (size) {
-    case "2x6":
-      sticker(c, "sparkle", 545, 56, 50, 0.16);
-      sticker(c, "sparkle", 512, 83, 23, 0.16);
-      sticker(c, "heart", 55, 430, 91, -0.25);
-      sticker(c, "sparkle", 99, 396, 35, 0.14);
-      sticker(c, "teddy", 541, 840, 99, 0.23);
-      sticker(c, "bow", 63, 1250, 108, -0.24);
-      sticker(c, "sparkle", 542, 1640, 52, 0.17);
-      sticker(c, "sparkle", 574, 1600, 26, 0.17);
-      break;
-    case "4x6":
-      sticker(c, "sparkle", 1112, 80, 84, 0.1);
-      sticker(c, "sparkle", 1056, 129, 36, 0.1);
-      sticker(c, "bow", 99, 567, 170, -0.26);
-      sticker(c, "teddy", 1110, 1099, 152, 0.25);
-      sticker(c, "heart", 93, 1580, 143, -0.19);
-      sticker(c, "sparkle", 171, 1528, 51, 0.16);
-      break;
-    case "2x2":
-      sticker(c, "heart", 51, 50, 80, -0.16);
-      sticker(c, "sparkle", 97, 32, 31, 0.11);
-      sticker(c, "teddy", 549, 450, 89, 0.21);
-      sticker(c, "sparkle", 45, 467, 50, 0.1);
-      sticker(c, "sparkle", 29, 424, 23, 0.1);
-      break;
-  }
-}
-
 /** Pairs always run host then guest, even when the guest saves the print. */
 export function drawPrint(
   canvas: HTMLCanvasElement,
@@ -154,6 +125,17 @@ export function drawPrint(
     drawHalf(c, pairs[i]?.[0] ?? null, pad, y, half, row);
     drawHalf(c, pairs[i]?.[1] ?? null, width / 2, y, half, row);
   }
-  if (stickers) decorate(c, size);
   label(c, settings, date, pad + count * (row + gap) - gap);
+  if (stickers) {
+    for (const piece of settings.decor ?? preset(size)) {
+      sticker(
+        c,
+        piece.art,
+        (width * piece.x) / 1000,
+        (height * piece.y) / 1000,
+        (width * piece.width) / 1000,
+        (piece.turn * Math.PI) / 180,
+      );
+    }
+  }
 }

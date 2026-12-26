@@ -9,6 +9,8 @@ export type Room = {
   boothExpiresAt: Date;
   hostHash: string;
   guestHash: string | null;
+  hostKey: string;
+  guestKey: string | null;
   inviteHash: string;
   hostSeen: number;
   guestSeen: number;
@@ -21,6 +23,8 @@ export type Room = {
   guestPreviewAt?: number;
   hostSignal?: string;
   guestSignal?: string;
+  hostSignalAt?: number;
+  guestSignalAt?: number;
   settings: Settings;
   locked: Pick<Settings, "size" | "timer"> | null;
   shots: Shot[];
@@ -35,9 +39,10 @@ type Filter = Pick<Room, "_id"> &
     >
   >;
 
+type Viewer = { role: Role; since?: number; signalSince?: number };
 type Store = {
   create(room: Room): Promise<void>;
-  find(filter: Filter, patch?: Partial<Room>, viewer?: Role): Promise<Room | null>;
+  find(filter: Filter, patch?: Partial<Room>, viewer?: Viewer): Promise<Room | null>;
   remove(filter: Filter): Promise<Room | null>;
   savePhoto(photo: Photo): Promise<void>;
   readPhoto(id: string): Promise<string | undefined>;
@@ -45,7 +50,48 @@ type Store = {
 };
 
 function duplicate() {
-  return new BoothError(409, "That room already exists. Please create another.");
+  return new BoothError(409, "That code is in use. Please create a new code.");
+}
+
+// Advance a seat's clock atomically, even for concurrent updates within a
+// millisecond. Only fields supplied by this heartbeat receive a new cursor.
+function heartbeatUpdate(role: Role, patch: Partial<Room>) {
+  const seen = `${role}Seen` as const;
+  const next = { $max: [patch[seen], { $add: [`$${seen}`, 1] }] };
+  const set: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(patch)) {
+    // Treat user content such as captions beginning with "$" as literal data.
+    set[key] = { $literal: value };
+  }
+  set[seen] = next;
+  if (patch[`${role}PreviewAt`]) set[`${role}PreviewAt`] = next;
+  if (patch[`${role}SignalAt`]) set[`${role}SignalAt`] = next;
+  return [{ $set: set }];
+}
+
+// Avoid repeatedly transferring a large SDP or preview from Atlas when the
+// browser already received it. Metadata remains available on every heartbeat.
+function heartbeatProjection({ role, since = 0, signalSince = 0 }: Viewer) {
+  const peer = role === "host" ? "guest" : "host";
+  const newer = (field: string, cursor: number) => ({
+    $cond: [{ $gt: [`$${field}At`, cursor] }, `$${field}`, "$$REMOVE"],
+  });
+  return {
+    settings: 1,
+    locked: 1,
+    shots: 1,
+    boothExpiresAt: 1,
+    guestHash: 1,
+    guestReady: 1,
+    guestSeen: 1,
+    hostSeen: 1,
+    [`${peer}Key`]: 1,
+    [`${peer}Camera`]: 1,
+    [`${peer}PreviewAt`]: 1,
+    [`${peer}SignalAt`]: 1,
+    [`${peer}Preview`]: newer(`${peer}Preview`, Math.max(since, Date.now() - 4_001)),
+    [`${peer}Signal`]: newer(`${peer}Signal`, signalSince),
+  };
 }
 
 function database(rooms: Collection<Room>, photos: Collection<Photo>): Store {
@@ -60,12 +106,13 @@ function database(rooms: Collection<Room>, photos: Collection<Photo>): Store {
     },
     async find(filter, patch, viewer) {
       const match = { ...filter, boothExpiresAt: { $gt: new Date() } };
-      // Keep media out of ordinary responses and never fetch the caller's
-      // own preview or SDP on a heartbeat.
-      const projection = {
-        ...(viewer === "guest" ? {} : { hostPreview: 0, hostSignal: 0 }),
-        ...(viewer === "host" ? {} : { guestPreview: 0, guestSignal: 0 }),
-      };
+      if (patch && viewer) {
+        return rooms.findOneAndUpdate(match, heartbeatUpdate(viewer.role, patch), {
+          projection: heartbeatProjection(viewer),
+          returnDocument: "after",
+        });
+      }
+      const projection = { hostPreview: 0, hostSignal: 0, guestPreview: 0, guestSignal: 0 };
       // Compare and update atomically to arbitrate joins and simultaneous uploads.
       return patch
         ? rooms.findOneAndUpdate(match, { $set: patch }, { projection, returnDocument: "after" })
@@ -88,15 +135,31 @@ function database(rooms: Collection<Room>, photos: Collection<Photo>): Store {
   };
 }
 
+// Vercel fields take a value. Tolerate a pasted .env line or its wrapping quotes.
+function envValue(name: string) {
+  let value = process.env[name]?.trim() ?? "";
+  if (value.startsWith(name + "=")) value = value.slice(name.length + 1).trim();
+  const quote = value[0];
+  if ((quote === '"' || quote === "'") && value.endsWith(quote)) value = value.slice(1, -1).trim();
+  return value;
+}
+
 async function connect(uri: string) {
+  if (!/^mongodb(?:\+srv)?:\/\//i.test(uri) || /[<>\r\n]/.test(uri)) {
+    throw new BoothError(
+      503,
+      "DB_URI · Check the Production MONGODB_URI. Use the full connection string with no placeholders, then redeploy.",
+    );
+  }
   const client = new MongoClient(uri, {
     maxPoolSize: 8,
     maxIdleTimeMS: 45_000,
-    serverSelectionTimeoutMS: 5_000,
+    serverSelectionTimeoutMS: 7_500,
   });
   try {
-    const db = client.db(process.env.MONGODB_DATABASE || "photobooth");
-    const name = process.env.MONGODB_COLLECTION || "milina";
+    await client.connect();
+    const db = client.db(envValue("MONGODB_DATABASE") || "photobooth");
+    const name = envValue("MONGODB_COLLECTION") || "milina";
     const rooms = db.collection<Room>(name);
     await rooms.createIndex({ boothExpiresAt: 1 }, { expireAfterSeconds: 0 });
     return database(rooms, db.collection<Photo>(name));
@@ -128,10 +191,18 @@ function inMemory(): Store {
       rooms.set(room._id, room);
       expire(rooms, room);
     },
-    async find(filter, patch) {
+    async find(filter, patch, viewer) {
       const current = match(filter);
       if (!current || !patch) return current;
       const updated = { ...current, ...patch };
+      if (viewer) {
+        const { role } = viewer;
+        const seen = `${role}Seen` as const;
+        const next = Math.max(updated[seen], current[seen] + 1);
+        updated[seen] = next;
+        if (patch[`${role}PreviewAt`]) updated[`${role}PreviewAt`] = next;
+        if (patch[`${role}SignalAt`]) updated[`${role}SignalAt`] = next;
+      }
       rooms.set(current._id, updated);
       return updated;
     },
@@ -163,7 +234,7 @@ const cache = globalThis as typeof globalThis & {
 };
 
 export async function getStore(): Promise<Store> {
-  const uri = process.env.MONGODB_URI?.trim();
+  const uri = envValue("MONGODB_URI");
   if (uri) {
     return (cache.milinaDatabase ??= connect(uri).catch((error) => {
       delete cache.milinaDatabase;
@@ -173,5 +244,5 @@ export async function getStore(): Promise<Store> {
   if (!process.env.VERCEL && (process.env.NODE_ENV === "development" || process.env.BOOTH_MEMORY === "1")) {
     return (cache.milinaMemory ??= inMemory());
   }
-  throw new BoothError(503, "The booth needs a MongoDB connection. Set MONGODB_URI and redeploy.");
+  throw new BoothError(503, "DB_MISSING · Set MONGODB_URI for Production in Vercel and redeploy.");
 }

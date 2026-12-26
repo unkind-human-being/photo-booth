@@ -7,7 +7,6 @@ import {
   Download,
   FlipHorizontal2,
   ImagePlus,
-  Link2,
   LoaderCircle,
   RefreshCw,
   SwitchCamera,
@@ -18,6 +17,8 @@ import {
 import { getAspect } from "@/lib/print";
 import { COUNTS } from "@/lib/protocol";
 import { complete, type BoothState, type Session } from "@/lib/session";
+import { FilterBar, FilterLayer } from "./Filters";
+import { RoomButtons } from "./RoomButtons";
 import { CandyHeart } from "./Art";
 import { Print, downloadPrint } from "./Print";
 
@@ -29,6 +30,7 @@ function Feed({ s, booth, side, review }: Props & { side: "host" | "guest"; revi
   const stream = self ? s.camera : s.remote;
   const fallback = !self && !s.remote && s.preview;
   const enabled = !!(stream || fallback);
+  const look = self ? s.filter : s.peerFilter;
   const mirrored = self ? s.mirror : s.peerMirror;
   const canInvite = !self && s.role === "host" && !s.joined;
   useEffect(() => {
@@ -53,8 +55,36 @@ function Feed({ s, booth, side, review }: Props & { side: "host" | "guest"; revi
           aria-label={self ? "Your camera" : "Partner camera"}
           className={(stream ? "visible " : "") + (mirrored ? "mirrored" : "")}
         />
+        {stream && look.id !== "none" && (
+          <FilterLayer s={s} booth={booth} self={self} stream={stream} video={ref} />
+        )}
       </div>
-      {!review && (
+      {!review && !self && s.peerCamera && s.camera && (
+        <button
+          className="badge connection"
+          type="button"
+          title="Retry live video"
+          aria-label="Retry live video"
+          data-testid="connection"
+          onClick={booth.retryVideo}
+          disabled={s.retrying || s.next >= 0}
+        >
+          <i className={s.remote ? "on" : "slow"} /> Partner
+          <span>
+            {s.retrying
+              ? "Retrying…"
+              : s.remote
+                ? "Live"
+                : s.fast
+                  ? "Fast preview"
+                  : s.preview
+                    ? "Snapshots"
+                    : "Connecting"}
+          </span>
+          <RefreshCw className={s.retrying ? "spin" : ""} />
+        </button>
+      )}
+      {!review && (self || !s.peerCamera || !s.camera) && (
         <div className="badge">
           <i className={enabled ? "on" : ""} />
           {self ? "You" : "Partner"}
@@ -85,18 +115,7 @@ function Feed({ s, booth, side, review }: Props & { side: "host" | "guest"; revi
           </button>
         </div>
       )}
-      {canInvite && (
-        <button
-          type="button"
-          className="floatAction"
-          data-testid="invite"
-          onClick={booth.invite}
-          disabled={s.busy}
-        >
-          {s.busy ? <LoaderCircle className="spin" /> : <Link2 />}
-          <span>{s.busy ? "Creating…" : "Invite partner"}</span>
-        </button>
-      )}
+      {canInvite && <RoomButtons s={s} booth={booth} />}
       {!self && !canInvite && !enabled && !review && (
         <span className="floatAction waiting">
           {s.peerOnline ? <CameraOff /> : <LoaderCircle className="spin" />}
@@ -267,7 +286,7 @@ export function status(s: BoothState) {
     return "Both cameras are still on. End the booth when you’re done.";
   }
   if (!s.connected) return s.camera ? "Invite your partner to take photos together." : "";
-  if (!s.joined) return "Waiting for your partner to open the invite…";
+  if (!s.joined) return "Waiting for your partner to enter the code…";
   if (!s.peerOnline) return "Waiting for your partner to reconnect…";
   if (!s.camera) return "Turn on your camera to share video with your partner.";
   if (s.role === "guest" && !s.ready) return "Tap “I’m ready” to let your partner start the countdown.";
@@ -298,6 +317,7 @@ export function Booth({ s, booth }: Props) {
         )}
         {s.flash && <div className="flash" />}
       </div>
+      <FilterBar s={s} booth={booth} review={review} />
       {review ? <Review s={s} booth={booth} /> : <Controls s={s} booth={booth} />}
     </section>
   );

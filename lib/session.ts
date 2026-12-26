@@ -3,19 +3,20 @@ import {
   call,
   credentials,
   forget,
-  fromLocation,
-  importKey,
-  inviteLink,
+  restore,
+  makePass,
+  mediaKey,
   open,
   type Pass,
-  randomId,
   remember,
   RequestError,
   seal,
 } from "./client";
-import { LiveLink } from "./live";
+import { FastPreview } from "./fast-preview";
+import { NO_FILTER, place, readFilter, type Filter, type Overlay, type Tracking } from "./filters";
+import { LiveLink, iceConfig } from "./live";
 import { INITIAL, type Role, type RoomState, type Settings, type Shot } from "./protocol";
-import type { Pair } from "./print";
+import { getAspect, type Pair } from "./print";
 
 type Modal = "help" | "invite" | "join" | "end" | "preview" | "reset" | null;
 type State = {
@@ -36,8 +37,13 @@ type State = {
   camera: MediaStream | null;
   remote: MediaStream | null;
   preview: string;
+  fast: boolean;
+  retrying: boolean;
   mirror: boolean;
   peerMirror: boolean;
+  filter: Filter;
+  peerFilter: Filter;
+  tracking: Tracking;
   sound: boolean;
   ready: boolean;
   shots: Shot[];
@@ -66,8 +72,13 @@ const initial: State = {
   camera: null,
   remote: null,
   preview: "",
+  fast: false,
+  retrying: false,
   mirror: true,
   peerMirror: true,
+  filter: NO_FILTER,
+  peerFilter: NO_FILTER,
+  tracking: "loading",
   sound: true,
   ready: false,
   shots: [],
@@ -113,6 +124,14 @@ export class Session {
   private wake = false;
   private dirty = false;
   private link?: LiveLink;
+  private fast?: FastPreview;
+  private servers?: Promise<RTCIceServer[]>;
+  private signalAt = 0;
+  private peerReceiving = false;
+  private refreshTimer?: number;
+  private lastPicture = 0;
+  private pictureRevision = 0;
+  private connectedAt = 0;
   private signaling = "";
   private sent = "";
   private received = "";
@@ -126,22 +145,47 @@ export class Session {
   private transferring = new Set<string>();
   private facing: "user" | "environment" = "user";
   private cameraId = 0;
+  private overlay?: Overlay;
+  private filterTimer?: number;
   private video: HTMLVideoElement | null = null;
   setVideo(element: HTMLVideoElement | null) {
     this.video = element;
   }
 
-  mount = () => {
-    const saved = fromLocation();
-    if (saved?.pending) {
-      this.pending = saved.pass;
-      this.patch({ modal: "join", role: "guest" });
-    } else if (saved) {
-      void this.connect(saved.pass, "resume");
-    } else if (location.hash) {
-      this.patch({ error: "This booth link is incomplete. Ask your partner to send the full invite." });
-      forget();
+  // The overlay is rendered in the camera's own clock. Do not re-render the
+  // entire booth or send messages when only the eye coordinates move.
+  position = (overlay?: Overlay, tracking?: Tracking) => {
+    this.overlay = overlay;
+    if (tracking && this.state.tracking !== tracking) this.patch({ tracking });
+  };
+
+  pinFilter = () => {
+    const filter = this.state.filter;
+    const pinned: Filter = { ...filter, mode: "manual", lift: 0 };
+    if (this.overlay) {
+      const { look, fit } = this.overlay;
+      const size = getAspect(this.state.settings.size);
+      const base = place(look, { ...pinned, zoom: 1 }, null, size, false);
+      pinned.x = fit.x;
+      pinned.y = fit.y;
+      pinned.zoom = fit.width / base.width;
+      pinned.rotation = (fit.angle * 180) / Math.PI;
     }
+    this.changeFilter(pinned);
+  };
+
+  changeFilter = (filter: Filter) => {
+    const next = readFilter(filter);
+    if (next.id !== this.state.filter.id) this.overlay = undefined;
+    this.patch({ filter: next });
+    window.clearTimeout(this.filterTimer);
+    this.filterTimer = window.setTimeout(this.syncSoon, 100);
+  };
+
+  mount = () => {
+    const saved = restore();
+    if (location.hash) history.replaceState(null, "", "/");
+    if (saved) void this.connect("resume", saved);
     window.addEventListener("pagehide", this.cameraOff);
     window.addEventListener("online", this.syncSoon);
     document.addEventListener("visibilitychange", this.syncSoon);
@@ -155,7 +199,9 @@ export class Session {
 
   private cleanup() {
     this.generation++;
-    this.pass = this.pending = this.key = undefined;
+    this.pass = this.pending = this.key = this.servers = undefined;
+    clearTimeout(this.refreshTimer);
+    clearTimeout(this.filterTimer);
     this.cameraOff();
     this.sound.close();
     this.clearPreview();
@@ -175,8 +221,6 @@ export class Session {
   modal = (modal: Modal) => {
     if (this.state.modal === "join" && !modal) {
       this.pending = undefined;
-      forget();
-      this.patch({ role: "host" });
     }
     this.patch({ modal, error: "" });
   };
@@ -185,44 +229,43 @@ export class Session {
     if (this.state.role !== "host") return;
     this.dirty = true;
     this.patch({ settings: { ...this.state.settings, ...changes } });
+    if ("decor" in changes || "stickers" in changes || "size" in changes) this.syncSoon();
   };
 
   invite = () => {
     if (this.pass) return this.modal("invite");
-    void this.connect(
-      {
-        room: randomId(16),
-        role: "host",
-        token: randomId(),
-        invite: randomId(),
-        key: randomId(),
-      },
-      "create",
-    );
+    void this.connect("create");
   };
-  join = () => {
-    if (this.pending) void this.connect(this.pending, "join");
+  join = (code: string) => {
+    if (!/^\d{8}$/.test(code)) return this.error("Enter the 8 digits from your partner.");
+    void this.connect("join", this.pending?.code === code ? this.pending : undefined, code);
   };
-  private async connect(pass: Pass, action: "create" | "join" | "resume") {
-    if (this.state.busy) return;
+  private async connect(action: "create" | "join" | "resume", saved?: Pass, code?: string) {
+    if (this.state.busy || this.pass) return;
     const generation = this.generation;
     this.patch({ busy: true, error: "" });
     try {
-      if (!crypto.subtle) throw new Error("Open this booth over HTTPS or localhost.");
-      const key = await importKey(pass.key);
-      const { room, token, invite, role } = pass;
-      if (action === "create") await call({ action, room, token, invite, settings: this.state.settings });
-      if (action === "join") await call({ action, room, token, invite });
-      if (this.generation !== generation) return;
+      if (!crypto.subtle) throw new Error("Open the booth over HTTPS or localhost.");
+      const pass = saved ?? (await makePass(action === "join" ? "guest" : "host", code));
+      if (generation !== this.generation) return;
+      const { room, token, role, invite, publicKey } = pass;
+      if (action === "create") {
+        await call({ action, room, token, invite, publicKey, settings: this.state.settings });
+      } else if (action === "join") {
+        // Retry a dropped acknowledgement using the very same guest seat.
+        this.pending = pass;
+        await call({ action, room, token, invite, publicKey });
+      }
+      if (generation !== this.generation) return;
       remember(pass);
-      this.key = key;
       this.pass = pass;
       this.pending = undefined;
+      if (role === "guest") this.dirty = false;
       this.patch({
         role,
         connected: true,
         joined: role === "guest",
-        invite: role === "host" ? inviteLink(pass) : "",
+        invite: role === "host" ? pass.code : "",
         modal: action === "create" ? "invite" : null,
       });
       this.frameTimer = window.setInterval(this.tick, 40);
@@ -249,7 +292,7 @@ export class Session {
         warning = "You left the booth. We couldn’t confirm deletion. The room will expire automatically.";
       }
     }
-    forget(pass?.room);
+    forget();
     this.cleanup();
     if (warning) this.error(warning);
   };
@@ -270,10 +313,11 @@ export class Session {
   };
   cameraOff = () => {
     this.cameraId++;
+    this.overlay = undefined;
     this.clearPreview();
     stopTracks(this.state.camera);
     this.closeLink();
-    this.patch({ camera: null, cameraBusy: false, cameraSynced: false, ready: false });
+    this.patch({ camera: null, cameraBusy: false, cameraSynced: false, ready: false, tracking: "loading" });
     this.syncSoon();
   };
   cameraOn = async () => {
@@ -311,17 +355,61 @@ export class Session {
   };
 
   private clearPreview() {
+    this.pictureRevision++;
     if (this.state.preview) URL.revokeObjectURL(this.state.preview);
-    this.previewAt = 0;
-    if (this.state.preview) this.patch({ preview: "" });
+    this.previewAt = this.lastPicture = 0;
+    if (this.state.preview || this.state.fast) this.patch({ preview: "", fast: false });
   }
+
+  private async display(blob: Blob, fast: boolean) {
+    if (this.state.remote || !this.state.camera || !this.state.peerCamera || (!fast && this.state.fast))
+      return;
+    const seq = ++this.pictureRevision;
+    const src = URL.createObjectURL(blob);
+    const image = new Image();
+    image.src = src;
+    try {
+      await image.decode();
+      if (seq !== this.pictureRevision || this.state.remote || (!fast && this.state.fast)) return;
+      const previous = this.state.preview;
+      this.lastPicture = performance.now();
+      this.patch({ preview: src, fast });
+      if (previous) URL.revokeObjectURL(previous);
+    } catch {
+      /* Use the next fresh preview. */
+    } finally {
+      if (this.state.preview !== src) URL.revokeObjectURL(src);
+    }
+  }
+
+  private stopSocket() {
+    const fast = this.fast;
+    this.fast = undefined;
+    fast?.close();
+    if (this.state.fast) this.patch({ fast: false });
+  }
+
   private closeLink() {
     const link = this.link;
     this.link = undefined;
     link?.close();
+    this.stopSocket();
     this.signaling = this.sent = this.received = "";
+    this.signalAt = 0;
+    this.peerReceiving = false;
     if (this.state.remote) this.patch({ remote: null });
   }
+
+  retryVideo = () => {
+    if (!this.state.camera || !this.state.peerCamera || this.state.retrying) return;
+    this.servers = undefined;
+    this.closeLink();
+    this.patch({ retrying: true });
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = window.setTimeout(() => this.patch({ retrying: false }), 2600);
+    this.syncSoon();
+  };
+
   private async media(state: RoomState, pass: Pass, key: CryptoKey) {
     const local = this.state.camera;
     const peer = other(pass.role);
@@ -331,6 +419,7 @@ export class Session {
       return;
     }
     if (!this.link) {
+      this.connectedAt = performance.now();
       const link: LiveLink = new LiveLink(
         pass.role,
         local,
@@ -340,8 +429,15 @@ export class Session {
           this.syncSoon();
         },
         (remote) => {
-          if (link === this.link) this.patch({ remote });
+          if (link !== this.link || this.state.remote === remote) return;
+          this.patch({ remote });
+          if (remote) {
+            this.stopSocket();
+            this.clearPreview();
+          }
+          this.syncSoon();
         },
+        (this.servers ??= iceConfig(credentials(pass))),
       );
       this.link = link;
       link.start();
@@ -352,16 +448,47 @@ export class Session {
       if (link !== this.link) return;
       const msg = JSON.parse(new TextDecoder().decode(plain));
       this.received = state.signal;
-      this.patch({ peerMirror: !!msg.mirror });
+      this.signalAt = state.signalAt ?? 0;
+      this.peerReceiving = !!msg.receiving;
+      const peerFilter = readFilter(msg.filter);
+      this.patch({
+        peerMirror: !!msg.mirror,
+        peerFilter:
+          JSON.stringify(peerFilter) === JSON.stringify(this.state.peerFilter)
+            ? this.state.peerFilter
+            : peerFilter,
+      });
       if (msg.rtc) link.receive(msg.rtc);
     }
-    if (state.preview && state.previewAt) {
+    if (!this.state.remote && !this.fast) {
+      const socket: FastPreview = new FastPreview(
+        credentials(pass),
+        key,
+        () => Date.now() + this.offset,
+        async () =>
+          this.video && this.video.readyState >= 2
+            ? snapshot(this.video, this.state.mirror, this.state.settings.size, "socket", this.overlay)
+            : undefined,
+        (blob) => {
+          if (socket === this.fast) void this.display(blob, true);
+        },
+        () => {
+          if (socket === this.fast) {
+            this.patch({ fast: false });
+            this.syncSoon();
+          }
+        },
+      );
+      this.fast = socket;
+      socket.start();
+    }
+    if (state.preview && state.previewAt && !this.state.remote && !this.state.fast) {
+      this.previewAt = state.previewAt;
       const plain = await open(key, state.preview, peer + ":preview");
       if (link !== this.link) return;
-      this.clearPreview();
-      this.previewAt = state.previewAt;
-      this.patch({ preview: URL.createObjectURL(new Blob([plain], { type: "image/jpeg" })) });
+      void this.display(new Blob([plain], { type: "image/jpeg" }), false);
     }
+    if (this.state.preview && performance.now() - this.lastPicture > 3500) this.clearPreview();
   }
 
   private syncSoon = () => {
@@ -383,7 +510,8 @@ export class Session {
   private sync = async () => {
     const pass = this.pass,
       key = this.key;
-    if (!pass || !key || this.polling) return;
+    if (!pass || this.polling) return;
+    const cycle = performance.now();
     this.polling = true;
     this.wake = false;
     let delay = 900;
@@ -396,17 +524,27 @@ export class Session {
       if (
         s.camera &&
         s.peerCamera &&
-        !s.remote &&
+        key &&
+        !s.fast &&
+        (!s.remote || !this.peerReceiving) &&
         this.video &&
         this.video.readyState >= 2 &&
         !document.hidden
       ) {
-        const blob = await snapshot(this.video, s.mirror, s.settings.size, true);
-        if (blob.size < 37_000) preview = await seal(key, await blob.arrayBuffer(), role + ":preview");
+        const blob = await snapshot(this.video, s.mirror, s.settings.size, true, this.overlay).catch(
+          () => null,
+        );
+        if (blob && blob.size < 37_000)
+          preview = await seal(key, await blob.arrayBuffer(), role + ":preview");
       }
-      const signalValue = JSON.stringify({ mirror: s.mirror, rtc: this.signaling });
+      const signalValue = JSON.stringify({
+        mirror: s.mirror,
+        filter: s.filter,
+        rtc: this.signaling,
+        receiving: !!s.remote,
+      });
       const signal =
-        s.camera && signalValue !== this.sent
+        s.camera && key && s.peerCamera && signalValue !== this.sent
           ? await seal(key, new TextEncoder().encode(signalValue).buffer, role + ":signal")
           : undefined;
       if (this.pass !== pass || s.camera !== this.state.camera) return;
@@ -420,10 +558,11 @@ export class Session {
         signal,
         settings: outgoing,
         since: this.previewAt,
+        signalSince: this.signalAt,
       });
       if (this.pass !== pass) return;
       if (result.closed) {
-        forget(pass.room);
+        forget();
         this.cleanup();
         this.error("This booth has ended or expired. You can start a new one.");
         return;
@@ -432,12 +571,19 @@ export class Session {
       this.clock(start, result.now);
       if (signal && s.camera === this.state.camera) this.sent = signalValue;
       const data = result.state;
+      if (!this.key && data.peerKey) {
+        const shared = await mediaKey(pass, data.peerKey);
+        if (this.pass !== pass) return;
+        this.key = shared;
+        this.wake = true;
+      }
       if (outgoing && this.state.settings === outgoing) this.dirty = false;
       const joinedNow = data.joined && !this.state.joined;
       const current = this.state.settings;
-      const sameDesign = (Object.keys(current) as (keyof Settings)[]).every(
-        (k) => current[k] === data.settings[k],
-      );
+      const sameDesign =
+        (Object.keys(current) as (keyof Settings)[]).every(
+          (k) => k === "decor" || current[k] === data.settings[k],
+        ) && JSON.stringify(current.decor) === JSON.stringify(data.settings.decor);
       this.patch({
         cameraSynced: !!s.camera && this.state.camera === s.camera,
         offline: false,
@@ -449,13 +595,27 @@ export class Session {
         ...(this.dirty || sameDesign || revision !== this.revision ? {} : { settings: data.settings }),
       });
       if (this.revision === revision) this.updateShots(data.shots);
-      await this.media(data, pass, key);
-      delay = !data.joined ? 1500 : !s.camera || !data.peerCamera ? 950 : !s.remote ? 490 : 890;
+      if (this.key && this.state.camera === s.camera) await this.media(data, pass, this.key);
+      // HTTP mode sends only the latest frame. Account for the round-trip
+      // already spent and allow only one sync in flight, even on slow Wi-Fi.
+      const paired = this.state.camera && data.peerCamera;
+      const live = this.state.remote && this.peerReceiving;
+      const warming = performance.now() - this.connectedAt < 6000;
+      const period = !data.joined
+        ? 1300
+        : !paired
+          ? 650
+          : live
+            ? 800
+            : this.state.fast && !warming
+              ? 620
+              : 220;
+      delay = Math.max(paired && !live ? 30 : 150, period - (performance.now() - cycle));
       if (document.hidden) delay = 2500;
     } catch (e) {
       if (this.pass !== pass) return;
       if (e instanceof RequestError && e.status === 410) {
-        forget(pass.room);
+        forget();
         this.cleanup();
         this.error(e.message);
         return;
@@ -591,7 +751,7 @@ export class Session {
   }
   private async capture(id: string, video: HTMLVideoElement, settings: Settings, mirror: boolean) {
     try {
-      const blob = await snapshot(video, mirror, settings.size);
+      const blob = await snapshot(video, mirror, settings.size, false, this.overlay, this.state.filter);
       if (!this.current(id)) return;
       this.outbox.set(id, blob);
       void this.upload(id);

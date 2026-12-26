@@ -40,12 +40,30 @@ test("two partners can capture, retake and save a square without WebRTC", async 
     await host.goto(baseURL);
     await host.getByTestId("size-2x2").click();
     await host.getByTestId("invite").click();
-    const link = host.getByTestId("invite-url");
-    await expect(link).toHaveValue(/^https?:\/\//, { timeout: 45_000 });
-    await guest.goto(await link.inputValue());
+    const code = host.getByTestId("invite-code");
+    await expect(code).toHaveValue(/^\d{4} ?\d{4}$/, { timeout: 45000 });
+    expect(new URL(host.url()).hash).toBe("");
+    // Check the clipboard payload without modifying the developer's real clipboard.
+    await host.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: async (text: string) => (document.body.dataset.copied = text) },
+      });
+    });
+    await host.getByRole("button", { name: "Copy code" }).click();
+    await expect(host.locator("body")).toHaveAttribute("data-copied", (await code.inputValue()).replace(" ", ""));
+    await guest.goto(baseURL);
+    await guest.getByTestId("join-code").click();
+    await guest.getByTestId("code-input").fill("https://example.com/12345678");
+    await expect(guest.getByTestId("join")).toBeDisabled();
+    await guest.getByTestId("code-input").fill("0123 4567");
+    await expect(guest.getByTestId("code-input")).toHaveValue("01234567");
+    await guest.getByTestId("code-input").fill(await code.inputValue());
     await guest.getByTestId("join").click();
     await guest.getByTestId("camera-on").click();
     await host.getByTestId("camera-on").click();
+    expect(new URL(guest.url()).hash).toBe("");
+    await expect(host.locator(".relay")).toBeVisible({ timeout: 15000 });
+    await expect(guest.locator(".relay")).toBeVisible({ timeout: 15000 });
     await guest.getByTestId("ready").click();
     await host.getByTestId("shutter").click();
     const first = await matchingPrints(host, guest);

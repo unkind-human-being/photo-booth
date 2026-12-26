@@ -22,7 +22,10 @@ function heartbeat(command: Sync, now: number): Partial<Room> {
     patch[`${role}Preview`] = camera ? preview : "";
     patch[`${role}PreviewAt`] = camera ? now : 0;
   }
-  if (!camera || signal) patch[`${role}Signal`] = camera ? signal : "";
+  if (!camera || signal) {
+    patch[`${role}Signal`] = camera ? signal : "";
+    patch[`${role}SignalAt`] = camera ? now : 0;
+  }
   return patch;
 }
 
@@ -33,17 +36,21 @@ function publicState(room: Room, command: Sync, now: number): RoomState {
   const peerOnline = now - room[`${peer}Seen`] < ONLINE_WINDOW;
   const peerCamera = peerOnline && room[`${peer}Camera`];
   const previewAt = room[`${peer}PreviewAt`] ?? 0;
-  const newer = peerCamera && previewAt > (command.since ?? 0);
+  const signalAt = room[`${peer}SignalAt`] ?? 0;
+  const newer = peerCamera && previewAt > (command.since ?? 0) && now - previewAt <= 4_000;
+  const newSignal = peerCamera && signalAt > (command.signalSince ?? 0);
   return {
     settings: { ...room.settings, ...room.locked },
     expiresAt: room.boothExpiresAt.getTime(),
     joined: !!room.guestHash,
+    peerKey: room[`${peer}Key`] ?? undefined,
     peerOnline,
     peerCamera,
     guestReady: room.guestReady && now - room.guestSeen < ONLINE_WINDOW,
     preview: newer ? room[`${peer}Preview`] : undefined,
     previewAt: newer ? previewAt : undefined,
-    signal: peerCamera ? room[`${peer}Signal`] || undefined : undefined,
+    signal: newSignal ? room[`${peer}Signal`] : undefined,
+    signalAt: newSignal ? signalAt : undefined,
     shots: room.shots,
   };
 }
@@ -88,6 +95,8 @@ export async function run(command: Command): Promise<Result> {
       boothExpiresAt: new Date(now + LIFETIME),
       hostHash: hash,
       guestHash: null,
+      hostKey: command.publicKey,
+      guestKey: null,
       inviteHash: digest(command.invite),
       hostSeen: now,
       guestSeen: 0,
@@ -102,20 +111,24 @@ export async function run(command: Command): Promise<Result> {
     return {};
   }
   if (action === "join") {
-    const link = { _id, inviteHash: digest(command.invite) };
-    const claimed = await store.find({ ...link, guestHash: null }, { guestHash: hash, guestSeen: now });
+    const code = { _id, inviteHash: digest(command.invite) };
+    const claimed = await store.find(
+      { ...code, guestHash: null },
+      { guestHash: hash, guestKey: command.publicKey, guestSeen: now },
+    );
     if (!claimed) {
-      const existing = await store.find(link);
-      if (!existing) throw missingRoom();
-      if (existing.guestHash !== hash)
-        throw new BoothError(409, "Someone already joined this room. Ask your partner for a fresh link.");
+      const existing = await store.find(code);
+      if (!existing)
+        throw new BoothError(410, "This code is invalid or expired. Check the digits or ask for a new code.");
+      if (existing.guestHash !== hash || existing.guestKey !== command.publicKey)
+        throw new BoothError(409, "This code has already been used. Ask your partner for a new code.");
     }
     return {};
   }
 
   const seat = command.role === "host" ? { _id, hostHash: hash } : { _id, guestHash: hash };
   if (action === "sync") {
-    const room = await store.find(seat, heartbeat(command, now), command.role);
+    const room = await store.find(seat, heartbeat(command, now), command);
     if (!room) return { closed: true };
     return { state: publicState(room, command, Date.now()) };
   }

@@ -258,10 +258,10 @@ dialog::backdrop { background:#5f163361; backdrop-filter:blur(5px) }
 .toast button { padding:5px }
 @media(hover:hover) {
   button:not(:disabled):hover,.timer:not(:has(:disabled)):hover { filter:brightness(.98) saturate(1.18) }
-  .colors button:not(:disabled):hover,.sizeButton:not(:disabled):hover,.navButton:hover,.mainButton:not(:disabled):hover { transform:translateY(-2px) }
+  .colors button:not(:disabled):hover,.sizeButton:not(:disabled):hover,.navButton:hover,.mainButton:not(:disabled):hover { filter:brightness(1.025) saturate(1.15) }
   .preview:hover,.textButton:hover { text-decoration:underline }
-  button.floatAction:hover { bottom:22px }
-  .reviewing button.floatAction:hover { bottom:7px }
+  /* Keep hit targets stationary when an invitation dialog closes under the pointer. */
+  button.floatAction:hover { border-color:#efa3c0; background-color:#fff7fa }
 }
 @media(min-width:951px) and (max-height:770px) {
   main { padding-top:15px; padding-bottom:14px }
@@ -382,3 +382,20 @@ dialog::backdrop { background:#5f163361; backdrop-filter:blur(5px) }
 }
 .reviewing .liveActions button { width:32px; height:32px }
 .reviewing .liveActions svg { width:16px; height:16px }
+.badge.connection { gap:6px; padding:8px 11px; max-width:calc(100% - 14px); font-size:12px; flex-wrap:wrap }
+.connection span { color:#a03e68; font-size:11px; border-left:1px solid #f0d6e5; padding-left:6px }
+.connection svg { width:12px; height:12px; color:#cb417a }
+.connection i.slow { background:#eda343 }
+@media(max-width:580px) {
+  .badge.connection { gap:4px; padding:6px 8px; font-size:10px; }
+  .connection span { font-size:10px; padding-left:4px }
+  .connection i { display:none }
+}
+@media(max-width:380px) {
+ .badge.connection { letter-spacing:-.03em; padding-inline:5px; gap:3px }
+ .connection svg { width:10px }
+}
+
+@media(min-width:951px) { .console:not(.reviewing) > .screen { min-height:clamp(290px,40vh,375px) } }
+.console:not(.reviewing) .controls { padding-block:15px 23px }
+@media(max-width:650px) { .console:not(.reviewing) .controls { padding-block:9px 17px } }

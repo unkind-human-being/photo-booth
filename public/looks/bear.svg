@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="510" viewBox="0 -52 300 170" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<title>Bear ears</title>
+<defs>
+<radialGradient id="rose" cx=".34" cy=".27" r=".8"><stop offset="0%" stop-color="#ffdbef"/><stop offset="33%" stop-color="#ff7dae"/><stop offset="67%" stop-color="#fb497d"/><stop offset="100%" stop-color="#cb2658"/></radialGradient>
+<radialGradient id="pearl" cx=".34" cy=".27" r=".8"><stop offset="0%" stop-color="#ffffff"/><stop offset="33%" stop-color="#fffbf3"/><stop offset="67%" stop-color="#f9e1d9"/><stop offset="100%" stop-color="#e3b3ae"/></radialGradient>
+<linearGradient id="band" x2=".35" y2=".95"><stop offset="0%" stop-color="#ffe1b7"/><stop offset="33%" stop-color="#e8a064"/><stop offset="67%" stop-color="#c27743"/><stop offset="100%" stop-color="#904a26"/></linearGradient>
+<linearGradient id="inner" x2="0" y2="1"><stop offset="0%" stop-color="#895135"/><stop offset="100%" stop-color="#eeb178"/></linearGradient>
+<radialGradient id="fur" cx=".34" cy=".27" r=".8"><stop offset="0%" stop-color="#ffdfa4"/><stop offset="33%" stop-color="#f3b775"/><stop offset="67%" stop-color="#db8e54"/><stop offset="100%" stop-color="#994c25"/></radialGradient>
+<linearGradient id="ears" x2=".35" y2=".95"><stop offset="0%" stop-color="#b3603f"/><stop offset="50%" stop-color="#f9a589"/><stop offset="100%" stop-color="#ffc5a6"/></linearGradient>
+</defs>
+<circle cx="52" cy="0" r="48" fill="url(#fur)" stroke="#894731" stroke-width="3.3"/>
+<circle cx="52" cy="3" r="31" fill="url(#ears)" stroke="#bb7144" stroke-width="3"/>
+<path d="M12 -7 Q20 -37 47 -40" stroke="#fff4d2" stroke-width="6"/>
+<path d="M60 -40 L67 -38" stroke="#fff4d2" stroke-width="4.5"/>
+<path d="M30 6 Q28 -5 35 -12" stroke="#f4b79b" stroke-width="5"/>
+<path d="M35 -1 L39 6 M43 -7 L47 1" stroke="#f9c8aa" stroke-width="3.2"/>
+<path d="M12 7 L16 15 M21 18 L24 23 M53 -34 L58 -34 M77 -20 L82 -14" stroke="#e49a5a" stroke-width="3.5"/>
+<g transform="translate(300 0) scale(-1 1)">
+<circle cx="52" cy="0" r="48" fill="url(#fur)" stroke="#894731" stroke-width="3.3"/>
+<circle cx="52" cy="3" r="31" fill="url(#ears)" stroke="#bb7144" stroke-width="3"/>
+<path d="M12 -7 Q20 -37 47 -40" stroke="#fff4d2" stroke-width="6"/>
+<path d="M60 -40 L67 -38" stroke="#fff4d2" stroke-width="4.5"/>
+<path d="M30 6 Q28 -5 35 -12" stroke="#f4b79b" stroke-width="5"/>
+<path d="M35 -1 L39 6 M43 -7 L47 1" stroke="#f9c8aa" stroke-width="3.2"/>
+<path d="M12 7 L16 15 M21 18 L24 23 M53 -34 L58 -34 M77 -20 L82 -14" stroke="#e49a5a" stroke-width="3.5"/>
+</g>
+<path fill="url(#inner)" d="M23 106 Q27 6 150 9 Q274 7 277 106 Q268 123 256 106 C240 12 60 12 44 106 Q32 122 23 106Z" stroke="#8b472b" stroke-width="3"/>
+<path fill="url(#band)" d="M23 103 C22 33 80 -3 150 1 C220 -3 278 33 277 103 Q276 111 268 113 C259 62 225 24 150 24 C75 24 41 62 32 113 Q24 111 23 103Z" stroke="#8b472b" stroke-width="3"/>
+<path d="M31 84 C42 23 101 6 144 7 Q204 4 234 29" stroke="#fff" opacity=".76" stroke-width="4"/>
+<path d="M29 100 C46 -7 254 -7 271 100" stroke="#ffdfae" stroke-width="2.7" stroke-dasharray="3 6" opacity=".9"/>
+<ellipse cx="150" cy="18" rx="27" ry="19" fill="url(#pearl)" stroke="#b76a40" stroke-width="2.8"/>
+<path d="M141 11 Q142 5 150 5 Q158 5 159 11 C159 18 141 18 141 11Z" fill="#5b3020"/>
+<path d="M150 14 V19 M141 21 Q145 26 150 19 Q155 26 159 21" stroke="#5b3020" stroke-width="3.5"/>
+<ellipse cx="147" cy="9" rx="3" ry="1.6" fill="#fff" opacity=".75"/><circle cx="108" cy="18" r="7.8" fill="#5b3020"/>
+<circle cx="106" cy="15" r="2.4" fill="white"/>
+<ellipse cx="90" cy="29" rx="10" ry="5.5" transform="rotate(-24 90 29)" fill="#ff858b" stroke="#c26147" stroke-width="1.5"/>
+<g transform="translate(300 0) scale(-1 1)">
+<circle cx="108" cy="18" r="7.8" fill="#5b3020"/>
+<circle cx="106" cy="15" r="2.4" fill="white"/>
+<ellipse cx="90" cy="29" rx="10" ry="5.5" transform="rotate(-24 90 29)" fill="#ff858b" stroke="#c26147" stroke-width="1.5"/>
+</g>
+</svg>

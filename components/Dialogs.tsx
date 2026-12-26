@@ -1,60 +1,113 @@
 import { useEffect, useRef, useState } from "react";
-import { Camera, Check, Copy, Heart, Link2, LogOut, Share2, Sparkles, X } from "lucide-react";
+import { Check, Copy, Hash, Heart, LogOut, MailPlus, Sparkles, X } from "lucide-react";
 import type { Session, BoothState } from "@/lib/session";
 import { Print } from "./Print";
+import styles from "./Room.module.css";
 
 type Props = { s: BoothState; booth: Session };
 
 function Invitation({ s, booth }: Props) {
   const field = useRef<HTMLInputElement>(null);
   const [copied, setCopied] = useState(false);
-  const [share, setShare] = useState(false);
-  useEffect(() => {
-    if (typeof navigator.share === "function") queueMicrotask(() => setShare(true));
-  }, []);
   async function copy() {
     try {
       await navigator.clipboard.writeText(s.invite);
       setCopied(true);
+      booth.error("");
     } catch {
       field.current?.select();
-      booth.error("Select and copy the link above to send it manually.");
+      booth.error("Select the eight digits above and copy them manually.");
     }
   }
   return (
     <>
-      <Link2 className="dialogIcon" />
+      <MailPlus className="dialogIcon" />
       <h2 id="dialog-title">Invite your partner</h2>
-      <p>Send this private link to one person. Keep this tab open while they join.</p>
+      <p>Send this private code to your partner and keep this tab open.</p>
       <input
         type="text"
-        data-testid="invite-url"
-        className="url"
+        data-testid="invite-code"
+        className={styles.code}
         ref={field}
-        aria-label="Private invite link"
-        value={s.invite}
+        aria-label="Private booth code"
+        value={s.invite.slice(0, 4) + " " + s.invite.slice(4)}
         readOnly
         onClick={(e) => e.currentTarget.select()}
+        onCopy={(e) => {
+          e.preventDefault();
+          e.clipboardData.setData("text/plain", s.invite);
+        }}
       />
-      <div className="dialogActions">
-        <button className="mainButton" onClick={copy}>
-          {copied ? <Check /> : <Copy />}
-          {copied ? "Copied!" : "Copy link"}
-        </button>
-        {share && (
-          <button
-            className="tool"
-            onClick={() =>
-              navigator.share({ title: "Milina Photo Booth", url: s.invite }).catch((e: DOMException) => {
-                if (e.name !== "AbortError") void copy();
-              })
-            }
-          >
-            <Share2 /> Share
-          </button>
-        )}
-      </div>
+      <button className="mainButton" onClick={copy} aria-live="polite">
+        {copied ? <Check /> : <Copy />}
+        {copied ? "Copied!" : "Copy code"}
+      </button>
+      <p>
+        Ask them to open Milina on their device, tap <b>Join with code</b> and enter these 8 digits.
+      </p>
     </>
+  );
+}
+
+function Join({ s, booth }: Props) {
+  const [code, setCode] = useState("");
+  const [invalid, setInvalid] = useState(false);
+
+  function update(raw: string) {
+    // Accept a grouped code, but never extract unrelated digits from a URL or message.
+    const digits = raw.trim().replace(/[ -]/g, "");
+    const valid = /^[0-9]{0,8}$/.test(digits);
+    setCode(valid ? digits : "");
+    setInvalid(!valid);
+    if (s.error) booth.error("");
+  }
+
+  return (
+    <form
+      className={styles.join}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!s.busy && code.length === 8) void booth.join(code);
+      }}
+    >
+      <Hash className="dialogIcon" />
+      <h2 id="dialog-title">Join with code</h2>
+      <p id="code-hint">Enter the 8 digits your partner sent you.</p>
+      <input
+        data-testid="code-input"
+        className={styles.code}
+        type="text"
+        name="booth-code"
+        aria-label="Booth code"
+        aria-describedby="code-hint"
+        aria-invalid={invalid || !!s.error}
+        inputMode="numeric"
+        enterKeyHint="go"
+        autoComplete="one-time-code"
+        placeholder="0000 0000"
+        value={code}
+        disabled={s.busy}
+        onChange={(e) => update(e.currentTarget.value)}
+        onPaste={(e) => {
+          e.preventDefault();
+          update(e.clipboardData.getData("text/plain"));
+        }}
+      />
+      {invalid && (
+        <p className="error" role="alert">
+          Use just the 8 digits of the booth code.
+        </p>
+      )}
+      <button type="submit" className="mainButton" data-testid="join" disabled={s.busy || code.length !== 8}>
+        <Heart />
+        {s.busy ? "Joining…" : "Join booth"}
+      </button>
+      <p className="fine">
+        {s.camera
+          ? "Your camera is on. Joining will share it with your partner."
+          : "You can turn on your camera when you’re ready."}
+      </p>
+    </form>
   );
 }
 
@@ -63,6 +116,7 @@ export function Dialogs({ s, booth }: Props) {
   useEffect(() => {
     const el = dialog.current!;
     if (s.modal) el.showModal();
+    if (s.modal === "join") el.querySelector<HTMLInputElement>('input[name="booth-code"]')?.focus();
     return () => el.close();
   }, [s.modal]);
   const close = () => {
@@ -91,43 +145,33 @@ export function Dialogs({ s, booth }: Props) {
             <h2 id="dialog-title">How it works</h2>
             <ol>
               <li>
-                Choose a photo size, frame color and caption. Tap <b>Invite partner</b> and send the private
-                link.
+                Tap <b>Invite partner</b> and send your partner the 8-digit code. They open Milina and tap{" "}
+                <b>Join with code</b>.
               </li>
               <li>
-                Open the link on a second device. Turn on both cameras. Your partner taps <b>I’m ready</b>.
+                Choose a print size and turn on both cameras. Each of you can pick a filter. Use{" "}
+                <b>Adjust → Manual</b> to drag it onto your head.
               </li>
               <li>
-                Tap <b>Take photos</b> and stay on this screen. The timer counts down for each pose.
+                Your partner taps <b>I’m ready</b>. Tap <b>Take photos</b> and pose for each countdown.
               </li>
               <li>
-                Retake any pose, finish the design, and each download your own copy before ending the booth.
+                Retake any pose. Tap <b>Customize</b> to place stickers on the print. Save a copy before
+                ending the booth.
               </li>
             </ol>
-            <p className="fine">
-              Camera only, no microphone. Rooms expire after two hours. Only share your link with someone you
-              trust.
+            <p className={styles.modes}>
+              <b>Live</b> shows video. <b>Fast preview</b> shows a quick stream of pictures. <b>Snapshots</b>{" "}
+              update less often. Tap your partner’s badge to retry live video.
             </p>
+            <p className="fine">Camera only, no microphone. Rooms expire after two hours.</p>
             <button className="mainButton" onClick={close}>
               Got it
             </button>
           </>
         )}
         {s.modal === "invite" && <Invitation s={s} booth={booth} />}
-        {s.modal === "join" && (
-          <>
-            <Camera className="dialogIcon" />
-            <h2 id="dialog-title">Join the booth?</h2>
-            <p>
-              Your partner invited you to take photos together. Your camera stays off until you turn it on. No
-              microphone needed.
-            </p>
-            <button className="mainButton" data-testid="join" disabled={s.busy} onClick={booth.join}>
-              <Heart />
-              {s.busy ? "Joining…" : "Join booth"}
-            </button>
-          </>
-        )}
+        {s.modal === "join" && <Join s={s} booth={booth} />}
         {s.modal === "preview" && (
           <>
             <h2 id="dialog-title">Print preview</h2>

@@ -1,4 +1,6 @@
+import { ECDH } from "node:crypto";
 import { COLORS, COUNTS, type Command, type Settings } from "../protocol";
+import { MAX_STICKERS, MAX_WIDTH, MIN_WIDTH, STICKERS, type Placement, type StickerKind } from "../stickers";
 import { BoothError, check } from "./http";
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -7,6 +9,23 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function token(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
+}
+
+function validPublicKey(value: unknown): value is string {
+  if (typeof value !== "string" || value.length !== 88) return false;
+  const bytes = Buffer.from(value, "base64");
+  if (bytes.length !== 65 || bytes[0] !== 4) return false;
+  try {
+    // OpenSSL checks that this is a valid P-256 point. A round trip also
+    // requires the canonical standard-base64 encoding used for admission.
+    return ECDH.convertKey(bytes, "prime256v1", undefined, "base64", "uncompressed") === value;
+  } catch {
+    return false;
+  }
+}
+
+function cursor(value: unknown): value is number | undefined {
+  return value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
 }
 
 function encrypted(value: unknown, max: number): value is string {
@@ -19,6 +38,26 @@ function encrypted(value: unknown, max: number): value is string {
   );
 }
 
+function integer(value: unknown, min: number, max: number): number {
+  check(typeof value === "number" && Number.isInteger(value) && value >= min && value <= max);
+  return value;
+}
+
+function placements(value: unknown): Placement[] {
+  check(Array.isArray(value) && value.length <= MAX_STICKERS);
+  return value.map((item: unknown) => {
+    check(record(item));
+    check(typeof item.art === "string" && Object.hasOwn(STICKERS, item.art));
+    return {
+      art: item.art as StickerKind,
+      x: integer(item.x, 0, 1000),
+      y: integer(item.y, 0, 1000),
+      width: integer(item.width, MIN_WIDTH, MAX_WIDTH),
+      turn: integer(item.turn, -180, 180),
+    };
+  });
+}
+
 function settings(value: unknown): Settings {
   check(record(value));
   const { size, color, timer, caption, stickers } = value;
@@ -27,7 +66,15 @@ function settings(value: unknown): Settings {
   check(timer === 3 || timer === 5 || timer === 10);
   check(typeof caption === "string" && Array.from(caption).length <= 30);
   check(typeof stickers === "boolean");
-  return { size: size as Settings["size"], color: color as Settings["color"], timer, caption, stickers };
+  const result: Settings = {
+    size: size as Settings["size"],
+    color: color as Settings["color"],
+    timer,
+    caption,
+    stickers,
+  };
+  if (value.decor !== undefined) result.decor = placements(value.decor);
+  return result;
 }
 
 // Construct a fresh typed command. Never spread untrusted objects into queries.
@@ -37,21 +84,22 @@ export function parseCommand(body: unknown): Command {
   check(typeof room === "string" && /^[A-Za-z0-9_-]{22}$/.test(room) && token(secret));
   if (action === "create" || action === "join") {
     check(token(invite) && invite !== secret);
-    const auth = { room, token: secret, invite };
+    check(validPublicKey(body.publicKey), "Could not verify your device key. Refresh and try again.");
+    const auth = { room, token: secret, invite, publicKey: body.publicKey };
     return action === "create" ? { ...auth, action, settings: settings(body.settings) } : { ...auth, action };
   }
   check(role === "host" || role === "guest");
   const seat = { room, token: secret, role } as const;
   switch (action) {
     case "sync": {
-      const { camera, ready, preview, since, signal } = body;
+      const { camera, ready, preview, since, signal, signalSince } = body;
       check(typeof camera === "boolean" && typeof ready === "boolean");
       check(preview === undefined || encrypted(preview, 50_000));
       check(signal === undefined || encrypted(signal, 100_000));
-      check(since === undefined || (typeof since === "number" && Number.isSafeInteger(since) && since >= 0));
+      check(cursor(since) && cursor(signalSince));
       const requested = body.settings === undefined ? undefined : settings(body.settings);
       check(role === "host" || !requested);
-      return { ...seat, action, camera, ready, preview, since, signal, settings: requested };
+      return { ...seat, action, camera, ready, preview, since, signal, signalSince, settings: requested };
     }
     case "reset":
     case "start": {

@@ -5,7 +5,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Milina · Photo Booth",
-  description: "A little photo booth for two. Share a link, pose together, and take home a photo strip.",
+  description: "A little photo booth for two. Share an eight-digit code, pose together, and take home a photo strip.",
   robots: { index: false, follow: false },
 };
 
